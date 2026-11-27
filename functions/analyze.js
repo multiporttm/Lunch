@@ -56,9 +56,8 @@ function buildPreferencesText(allergies, likes, dislikes, brands, country) {
 export async function onRequestPost(context) {
   const { env, request } = context;
 
-  const apiKey = env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    return json({ error: 'API key not configured on server.' }, 500);
+  if (!env.AI) {
+    return json({ error: 'Workers AI binding not configured.' }, 500);
   }
 
   let body;
@@ -81,46 +80,28 @@ export async function onRequestPost(context) {
     'in my lunchbox. Each meal MUST include protein, carbohydrates, and ' +
     'healthy fat (no trans fat).' + prefs + '\n\nReturn JSON only.';
 
-  let claudeRes;
+  let result;
   try {
-    claudeRes = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-6',
-        max_tokens: 4096,
-        system: SYSTEM_PROMPT,
-        messages: [{
+    result = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', {
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        {
           role: 'user',
           content: [
             { type: 'text', text: 'Here is a photo of my fridge:' },
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: fridgeB64 } },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fridgeB64}` } },
             { type: 'text', text: 'And here is my lunchbox:' },
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: lunchboxB64 } },
+            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${lunchboxB64}` } },
             { type: 'text', text: userMessage },
           ],
-        }],
-      }),
+        },
+      ],
     });
-  } catch {
-    return json({ error: 'Failed to reach Claude API. Please try again.' }, 502);
+  } catch (err) {
+    return json({ error: `AI error: ${err.message || 'Please try again.'}` }, 502);
   }
 
-  const claudeJson = await claudeRes.json();
-
-  if (!claudeRes.ok) {
-    const msg = claudeJson.error?.message || 'Claude API error.';
-    if (claudeRes.status === 401) return json({ error: 'API key invalid or expired.' }, 401);
-    if (claudeRes.status === 429) return json({ error: 'Rate limit reached. Please wait and try again.' }, 429);
-    if (claudeRes.status === 402) return json({ error: 'Insufficient credits. Please top up at console.anthropic.com.' }, 402);
-    return json({ error: msg }, claudeRes.status);
-  }
-
-  let resultText = claudeJson.content[0].text.trim();
+  let resultText = (result.response || '').trim();
   if (resultText.startsWith('```')) {
     const lines = resultText.split('\n');
     resultText = lines.slice(1, lines[lines.length - 1].trim() === '```' ? -1 : lines.length).join('\n');
@@ -130,7 +111,7 @@ export async function onRequestPost(context) {
   try {
     mealData = JSON.parse(resultText);
   } catch {
-    return json({ error: 'Could not parse Claude response. Please try again.' }, 500);
+    return json({ error: 'Could not parse AI response. Please try again.' }, 500);
   }
 
   return json({ success: true, data: mealData });
