@@ -53,12 +53,56 @@ function buildPreferencesText(allergies, likes, dislikes, brands, country) {
   return lines.length ? '\n\nMy personal preferences:\n' + lines.join('\n') : '';
 }
 
+function stripMarkdownFences(text) {
+  if (!text.startsWith('```')) return text;
+  const lines = text.split('\n');
+  return lines.slice(1, lines[lines.length - 1].trim() === '```' ? -1 : lines.length).join('\n');
+}
+
+async function runWithGemma(env, messages) {
+  const result = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', { messages });
+  const text = (result.response || '').trim();
+  if (!text) throw new Error('Empty response from Gemma');
+  return text;
+}
+
+async function runWithClaude(apiKey, messages) {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-sonnet-4-6',
+      max_tokens: 4096,
+      system: messages.find(m => m.role === 'system')?.content || '',
+      messages: messages.filter(m => m.role !== 'system').map(m => ({
+        role: m.role,
+        // Convert image_url parts to Anthropic format
+        content: Array.isArray(m.content)
+          ? m.content.map(part => {
+              if (part.type === 'image_url') {
+                const url = part.image_url.url;
+                const b64 = url.startsWith('data:') ? url.split(',')[1] : url;
+                return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } };
+              }
+              return part;
+            })
+          : m.content,
+      })),
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error?.message || `Claude API error ${res.status}`);
+  }
+  return (data.content[0]?.text || '').trim();
+}
+
 export async function onRequestPost(context) {
   const { env, request } = context;
-
-  if (!env.AI) {
-    return json({ error: 'Workers AI binding not configured.' }, 500);
-  }
 
   let body;
   try {
@@ -68,7 +112,6 @@ export async function onRequestPost(context) {
   }
 
   const { fridgeB64, lunchboxB64, country = '', allergies = '', likes = '', dislikes = '', brands = '' } = body;
-
   if (!fridgeB64 || !lunchboxB64) {
     return json({ error: 'Both fridge and lunchbox images are required.' }, 400);
   }
@@ -80,32 +123,47 @@ export async function onRequestPost(context) {
     'in my lunchbox. Each meal MUST include protein, carbohydrates, and ' +
     'healthy fat (no trans fat).' + prefs + '\n\nReturn JSON only.';
 
-  let result;
-  try {
-    result = await env.AI.run('@cf/google/gemma-4-26b-a4b-it', {
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Here is a photo of my fridge:' },
-            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fridgeB64}` } },
-            { type: 'text', text: 'And here is my lunchbox:' },
-            { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${lunchboxB64}` } },
-            { type: 'text', text: userMessage },
-          ],
-        },
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Here is a photo of my fridge:' },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fridgeB64}` } },
+        { type: 'text', text: 'And here is my lunchbox:' },
+        { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${lunchboxB64}` } },
+        { type: 'text', text: userMessage },
       ],
-    });
-  } catch (err) {
-    return json({ error: `AI error: ${err.message || 'Please try again.'}` }, 502);
+    },
+  ];
+
+  let resultText = null;
+  let usedModel = 'gemma';
+
+  // Primary: Gemma 4 via Workers AI
+  if (env.AI) {
+    try {
+      resultText = await runWithGemma(env, messages);
+    } catch (err) {
+      console.error('Gemma failed, falling back to Claude:', err.message);
+    }
   }
 
-  let resultText = (result.response || '').trim();
-  if (resultText.startsWith('```')) {
-    const lines = resultText.split('\n');
-    resultText = lines.slice(1, lines[lines.length - 1].trim() === '```' ? -1 : lines.length).join('\n');
+  // Fallback: Claude Sonnet
+  if (!resultText) {
+    const apiKey = env.ANTHROPIC_API_KEY;
+    if (!apiKey) {
+      return json({ error: 'Primary AI (Gemma) unavailable and no fallback API key configured.' }, 503);
+    }
+    try {
+      resultText = await runWithClaude(apiKey, messages);
+      usedModel = 'claude';
+    } catch (err) {
+      return json({ error: `Both AI models failed. Last error: ${err.message}` }, 502);
+    }
   }
+
+  resultText = stripMarkdownFences(resultText);
 
   let mealData;
   try {
@@ -114,7 +172,7 @@ export async function onRequestPost(context) {
     return json({ error: 'Could not parse AI response. Please try again.' }, 500);
   }
 
-  return json({ success: true, data: mealData });
+  return json({ success: true, data: mealData, model: usedModel });
 }
 
 function json(data, status = 200) {

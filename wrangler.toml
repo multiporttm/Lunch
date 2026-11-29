@@ -1,4 +1,3 @@
-name = "multiport-lunchbox-ai"
 pages_build_output_dir = "."
 
 [ai]
