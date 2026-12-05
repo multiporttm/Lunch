@@ -1,3 +1,4 @@
+name = "lunchboxai"
 pages_build_output_dir = "."
 
 [ai]
