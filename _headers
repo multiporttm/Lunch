@@ -1,3 +1,7 @@
+/sitemap.xml
+  Content-Type: text/xml; charset=UTF-8
+  Cache-Control: no-cache
+
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.counter.dev; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://t.counter.dev; connect-src 'self' https://nominatim.openstreetmap.org https://t.counter.dev; object-src 'none'; base-uri 'self'; form-action 'self';
   X-Content-Type-Options: nosniff
